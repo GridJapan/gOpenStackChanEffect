@@ -1,0 +1,6 @@
+target/
+out/
+# 本体の控え。Wi-Fi の設定が入るので、公開しない
+控え/
+*.bin
+.DS_Store

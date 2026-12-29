@@ -1,0 +1,11 @@
+[package]
+name = "stackchan-core"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+libm = "0.2"
+
+[features]
+# SIMD を使わない計算に切り替えられるようにする（答え合わせ用）
+plain = []

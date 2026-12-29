@@ -1,0 +1,6 @@
+[workspace]
+resolver = "2"
+members = ["core", "sim"]
+
+[profile.release]
+opt-level = 3

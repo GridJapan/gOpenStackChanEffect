@@ -1,0 +1,17 @@
+[package]
+name = "stackchan-sim"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+stackchan-core = { path = "../core" }
+metal = "0.33"
+objc = "0.2"
+winit = "0.30"
+softbuffer = "0.4"
+ab_glyph = "0.2"
+png = "0.18"
+
+[lints.rust]
+# objc 0.2 のマクロが古い cfg を使うため
+unexpected_cfgs = "allow"
