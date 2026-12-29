@@ -18,7 +18,7 @@
 
 | 場所 | 内容 |
 |---|---|
-| [`specs/`](specs/README.md) | 60fps を超えるまでの設計と実測。送信、描画、2 つの CPU、SIMD、メモリ、測定 |
+| [`specs/`](specs/README.md) | 60fps を超えるまでの設計と実測。送信、描画、2 つの CPU、SIMD、メモリ、測定。ESP32-S3 の設計資料つき |
 | [`LiquidGlass/`](LiquidGlass/README.md) | リキッドガラス効果の見え方と作り方。ESP32-S3 向けの実装例つき |
 
 ## シミュレーターを動かす（Mac）
