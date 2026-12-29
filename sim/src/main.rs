@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const HELP: &str = "使い方: stackchan-sim <命令>
-  view  [--display 名前] [--seconds 秒]   画面を出し、最適化ループを回す（既定は LINK）
+  view  [--display 名前] [--seconds 秒] [--fps 数]   画面を出し、最適化ループを回す（既定は LINK、60fps）
                                           --ring を付けると円の縁つき（学習は止める）
   loop  [--seconds 秒]                    画面なしで最適化ループだけを回す（既定 30 秒）
   bench                                   光の大きさごとに 1 フレームの時間を出す
@@ -38,7 +38,8 @@ fn real_main() -> Result<(), String> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
     let out = root.join("out");
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
-    let dev = Device::load(&root.join("device.conf"))?;
+    let mut dev = Device::load(&root.join("device.conf"))?;
+    if let Some(f) = opt(&args, "--fps") { dev.target_fps = f.parse().map_err(|e| format!("--fps: {e}"))?; }
     let seconds = opt(&args, "--seconds").map(|s| s.parse::<u64>().map_err(|e| format!("--seconds: {e}"))).transpose()?;
     match args.first().map(String::as_str) {
         Some("check") => check(&dev),

@@ -34,7 +34,8 @@ esp_bootloader_esp_idf::esp_app_desc!();
 const PMIC: u8 = 0x34;
 const IOX: u8 = 0x58;
 const CFG: LightConfig = LightConfig { rx: 108, ry: 80, band_h: 8 };
-const FRAME_US: u64 = 16_667;
+const FPS: u64 = 62;
+const FRAME_US: u64 = 1_000_000 / FPS;
 
 
 fn wr(i2c: &mut I2c<'static, Blocking>, a: u8, r: u8, v: u8) -> bool {
@@ -209,7 +210,7 @@ impl Meter {
     fn tick(&mut self, lcd: &mut Wire) {
         self.frames += 1;
         let us = self.from.elapsed().as_micros();
-        // 1 枚の間隔の半分だけ手前から受け付け、15 枚ごとにそろえる
+        // 1 枚の間隔の半分だけ手前から受け付け、枚数をそろえる
         if us + FRAME_US / 2 < Self::EVERY_US { return; }
         let v = ((self.frames as u64 * 10_000_000 + us / 2) / us).min(999) as usize;
         self.from = Instant::now();
@@ -220,7 +221,7 @@ impl Meter {
             Self::put(lcd, Self::RIGHT - 30, &[11, 12, 13], 0x8410);
             self.ready = true;
         }
-        let color = if v >= 595 { 0x5F10 } else { 0xFD26 }; // 緑 / 落ちたら橙
+        let color = if v + 5 >= FPS as usize * 10 { 0x5F10 } else { 0xFD26 }; // 緑 / 落ちたら橙
         Self::put(lcd, x, &[v / 100, v / 10 % 10, 10, v % 10], color);
     }
 
@@ -282,6 +283,19 @@ fn main() -> ! {
     });
     #[cfg(feature = "prof")]
     {
+        // 画面が今どの行を書き換えているか（0x45）を読み続け、1 秒に何周するかを数える
+        duo.wire(|w| w.wait());
+        let (t, mut last, mut laps, mut top, mut n) = (Instant::now(), 0u32, 0u32, 0u32, 0u32);
+        let (mut first, mut end) = (0u64, 0u64);
+        for i in 0..6 { println!("行の読み出し {} {:016x}", i, look(0x45)); }
+        while t.elapsed().as_micros() < 3_000_000 {
+            // 先頭 8bit は空読み。続く 16bit が行の番号
+            let y = (look(0x45) >> 47) as u32 & 0x3FF;
+            let now = t.elapsed().as_micros();
+            if y + 60 < last { laps += 1; if first == 0 { first = now; laps = 0; } end = now; }
+            last = y; top = top.max(y); n += 1;
+        }
+        println!("画面の書き換え {} 周 / {} us = {} mHz、最後の行 {}、読み {} 回", laps, end - first, laps as u64 * 1_000_000_000 / (end - first).max(1), top, n);
         fn cc() -> u32 { let v: u32; unsafe { core::arch::asm!("rsr.ccount {0}", out(reg) v) }; v }
         let (t, c) = (Instant::now(), cc()); while t.elapsed().as_micros() < 1000 {}
         println!("1ms あたり {} サイクル", cc().wrapping_sub(c));
@@ -320,21 +334,22 @@ fn main() -> ! {
     let mut band = duo::Band([0; 232 * 8]);
     let mut meter = Meter { from: Instant::now(), frames: 0, ready: false, low: 999, high: 0, shown: 0 };
     let mut sc = world::Scenario::new(1);
-    let (mut late, mut frames) = (0u32, 0u32);
+    let (mut late, mut frames, mut slip) = (0u32, 0u32, 0u64);
     let (start, mut slot) = (Instant::now(), 2u64); // 最初の支度は表も作るので、2 枠あける
     loop {
         for (name, mood, loud, secs) in SCENES {
             let (mut sum, mut max, mut over, mut px, mut px_max) = (0u64, 0u64, 0u32, 0u64, 0u32);
-            let n = secs * 60;
+            let n = secs * FPS;
             let began = Instant::now();
             for _ in 0..n {
-                // 時刻は 60fps の枠で進める。遅れたら次の枠まで飛ばす
+                // 時刻は FPS の枠で進める
                 let ms = slot * FRAME_US / 1000;
                 let mut face = sc.at(ms as i32, loud > 0);
                 face.mouth_weight = face.mouth_weight * loud / 100;
                 duo.begin(&face, (ms % 3_600_000) as f32, face.mouth_weight as f32 / 80.0, |r| r.mood = mood);
                 while start.elapsed().as_micros() < slot * FRAME_US { duo.wire(|w| w.pump()); }
                 let t = Instant::now();
+                slip = slip.max(start.elapsed().as_micros() - slot * FRAME_US);
                 duo.draw(&mut band);
                 duo.wire(|w| meter.tick(w)); // 残りの送信は次のフレームの計算と重ねる
                 let us = t.elapsed().as_micros();
@@ -342,17 +357,19 @@ fn main() -> ! {
                 let p = duo.px.load(core::sync::atomic::Ordering::Relaxed);
                 px += p as u64; px_max = px_max.max(p);
                 let now = start.elapsed().as_micros() / FRAME_US;
-                late += now.saturating_sub(slot) as u32;
-                slot = now.max(slot) + 1;
+                // 次の枠に少しはみ出しただけなら、続けて描いて追いつく。1 枠を超えて遅れたときだけ飛ばす
+                let next = now.max(slot + 1);
+                late += (next - slot - 1) as u32;
+                slot = next;
                 frames += 1;
             }
             let us = began.elapsed().as_micros();
             let c = n * 1_000_000 * 100 / us;
-            println!("{} 平均 {} 最長 {} us 16.7ms超 {}/{} 実測 {}.{:02} fps | 画素 {} 最大 {}",
+            println!("{} 平均 {} 最長 {} us 枠超え {}/{} 実測 {}.{:02} fps | 画素 {} 最大 {}",
                 name, sum / n, max, over, n, c / 100, c % 100, px / n, px_max);
         }
-        println!("ここまで {} 枚、落とした枠 {}、右上の表示 最小 {}.{} 最大 {}.{}", frames, late, meter.low / 10, meter.low % 10, meter.high / 10, meter.high % 10);
-        (meter.low, meter.high, meter.shown) = (999, 0, 0);
+        println!("ここまで {} 枚、落とした枠 {}、描き始めの遅れ 最大 {} us、右上の表示 最小 {}.{} 最大 {}.{}", frames, late, slip, meter.low / 10, meter.low % 10, meter.high / 10, meter.high % 10);
+        (meter.low, meter.high, meter.shown, slip) = (999, 0, 0, 0);
         // 今出ている絵が画面の部品まで届いているかを、数か所だけ読み返す
         duo.wire(|w| {
             let mut at = |x: u16, y: u16| {

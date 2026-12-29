@@ -55,6 +55,9 @@ pub struct App {
     next_head: f64,
     servo_t: f64,
     next_frame: f64,
+    /// 起動してからの最長の 1 枚と、枠を超えた枚数
+    worst_ms: f64,
+    over: u64,
     last_ms: f64,
     windows: Vec<Rect>,
     shown: std::collections::VecDeque<f64>,
@@ -85,7 +88,7 @@ impl App {
             params, level: 0, scenario: Scenario::new(1), now: Report::default(),
             ring: false, mood: None, ring_on: false, scene: (Mood::Listen, 0.0, ""), overlay: false, talking: true, emotion: None, auto_head: true,
             cam: (0.45, 0.16), yaw: Servo::yaw(), pitch: Servo::pitch(), rng: Rng(7), next_head: 800.0, servo_t: 0.0,
-            next_frame: 0.0, last_ms: 0.0, windows: Vec::new(), shown: Default::default(), frames: 0,
+            next_frame: 0.0, worst_ms: 0.0, over: 0, last_ms: 0.0, windows: Vec::new(), shown: Default::default(), frames: 0,
         };
         a.measure();
         Ok(a)
@@ -105,6 +108,7 @@ impl App {
         self.scene = self.pick_scene(now);
         if p != self.params || level != self.level || self.ring != self.ring_on {
             self.ring_on = self.ring;
+            (self.worst_ms, self.over, self.frames) = (0.0, 0, 0);
             (self.params, self.level) = (p, level);
             self.live = Live::new(&p, self.ring);
             self.measure();
@@ -127,6 +131,10 @@ impl App {
             self.sink.begin();
             let s = self.live.r.frame(&face, now as f32, v, &mut self.sink);
             self.last_ms = self.sink.end(&s) / 1000.0;
+            if self.frames > 0 {
+                self.worst_ms = self.worst_ms.max(self.last_ms);
+                self.over += (self.last_ms > 1000.0 / self.dev.target_fps) as u64;
+            }
             self.windows.clone_from(&self.sink.windows);
             let step = self.last_ms.max(1000.0 / self.dev.target_fps);
             self.next_frame = if now - self.next_frame > 100.0 { now + step } else { self.next_frame + step };
@@ -191,11 +199,12 @@ impl App {
         let x = 1652;
         let budget = self.dev.budget_ms();
         t.put(&mut c, x, 96, 14, DIM, "画面の更新（見積もり）");
-        let fps = self.shown.len();
-        t.put(&mut c, x, 148, 44, if fps as f64 >= self.dev.target_fps - 2.0 { GOOD } else { BAD }, &format!("{fps} fps"));
+        let fps = match (self.shown.front(), self.shown.back()) { (Some(a), Some(b)) if b > a => (self.shown.len() - 1) as f64 * 1000.0 / (b - a), _ => 0.0 };
+        t.put(&mut c, x, 148, 44, if fps >= self.dev.target_fps - 0.5 { GOOD } else { BAD }, &format!("{fps:.1} fps"));
         let sent = self.sink.sent_px as f64 / (W * H) as f64 * 100.0;
         for (i, (k, v)) in [
             ("1フレーム", format!("{:.1} ms", self.last_ms)),
+            ("最長", format!("{:.1} ms、超過 {}枚", self.worst_ms, self.over)),
             ("送信量", format!("{sent:.0} %")),
             ("窓の数", format!("{}", self.windows.len())),
             if self.ring { ("場面", self.scene.2.to_string()) } else { ("声", NAMES[self.level].to_string()) },
